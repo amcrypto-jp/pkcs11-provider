@@ -40,6 +40,20 @@ in [OpenSSL PR #33168](https://github.com/openssl/openssl/pull/33168).
 Earlier handshake secrets can still be supplied as bytes; this feature
 doesn't imply that the entire TLS key schedule stays inside the token.
 
+## HMAC consumption
+
+The HMAC implementation accepts native key objects through
+`EVP_MAC_init_SKEY()` and uses `C_SignInit` with `C_Sign`. It also accepts
+raw HMAC keys for ordinary handshake operations, importing them as session
+objects. SHA1, SHA256 and SHA384 are supported when the token provides the
+corresponding mechanism.
+
+Message data is currently buffered up to 1 MiB per operation so that a MAC
+context can be duplicated without exporting token operation state. This
+limit applies to general HMAC use as well as TLS. The special TLS CBC
+padding interface isn't implemented; CBC connections require encrypt then
+MAC. These are limitations of this initial implementation.
+
 ## Build and regression checks
 
 Build as described in [BUILD.md](../BUILD.md), with `PKG_CONFIG_PATH`
@@ -52,6 +66,10 @@ or `multi` to run only the new interface checks. The test uses public RFC
 vectors and mandatory `provider=pkcs11` fetches. Derived key values aren't
 exported for comparison; the resulting cipher operations are compared
 against the default provider.
+
+The CBC cases also consume both derived MAC keys and compare their results
+with the default provider. They exercise MAC context duplication and use
+after the originating KDF context has been freed.
 
 The implementation has been exercised with NSS 3.120. Other modules may
 have different mechanism availability or key attribute requirements.

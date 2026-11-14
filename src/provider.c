@@ -60,6 +60,7 @@ struct p11prov_ctx {
 
     P11PROV_SLOTS_CTX *slots;
 
+    OSSL_ALGORITHM *op_mac;
     OSSL_ALGORITHM *op_digest;
     OSSL_ALGORITHM *op_kdf;
     OSSL_ALGORITHM *op_random;
@@ -606,6 +607,7 @@ static void p11prov_ctx_free(P11PROV_CTX *ctx)
         ctx->status = P11PROV_NO_DEINIT;
     }
 
+    OPENSSL_free(ctx->op_mac);
     OPENSSL_free(ctx->op_digest);
     OPENSSL_free(ctx->op_kdf);
     OPENSSL_free(ctx->op_random);
@@ -882,7 +884,10 @@ CK_RV p11prov_ctx_add_algs(P11PROV_CTX *ctx, int operation_id,
         ctx->op_cipher = algs;
         break;
 #endif
-    /* MAC */
+    case OSSL_OP_MAC:
+        OPENSSL_free(ctx->op_mac);
+        ctx->op_mac = algs;
+        break;
     case OSSL_OP_KDF:
         OPENSSL_free(ctx->op_kdf);
         ctx->op_kdf = algs;
@@ -965,7 +970,8 @@ static CK_RV operations_init(P11PROV_CTX *ctx)
     }
 #endif
 
-    /* mac - none supported yet */
+    ret = p11prov_register_macs(ctx, available_mechs);
+    if (ret != CKR_OK) goto done;
 
     ret = p11prov_register_kdfs(ctx, available_mechs, ctx->assume_fips);
     if (ret != CKR_OK) {
@@ -1091,6 +1097,9 @@ p11prov_query_operation(void *provctx, int operation_id, int *no_cache)
     }
 
     switch (operation_id) {
+    case OSSL_OP_MAC:
+        *no_cache = 0;
+        return ctx->op_mac;
     case OSSL_OP_DIGEST:
         *no_cache = ctx->status == P11PROV_UNINITIALIZED ? 1 : 0;
         return ctx->op_digest;

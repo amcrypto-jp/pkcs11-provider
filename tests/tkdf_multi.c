@@ -118,6 +118,55 @@ done:
     return ok;
 }
 
+/* Consume native MAC keys through EVP, with an independent raw-key reference. */
+static int mac_matches(OSSL_LIB_CTX *libctx, EVP_SKEY *key, const char *digest,
+                       const unsigned char *reference, size_t keylen)
+{
+    EVP_MAC *token = NULL, *software = NULL;
+    EVP_MAC_CTX *a = NULL, *b = NULL, *copy = NULL;
+    unsigned char message[57], actual[64], expected[64], duplicated[64];
+    size_t actual_len = 0, expected_len = 0, duplicated_len = 0;
+    OSSL_PARAM params[] = { OSSL_PARAM_utf8_string(OSSL_MAC_PARAM_DIGEST,
+                                                   (char *)digest, 0),
+                            OSSL_PARAM_END };
+    int ok = 0;
+    for (size_t i = 0; i < sizeof(message); i++)
+        message[i] = (unsigned char)i;
+    CHECK((token = EVP_MAC_fetch(libctx, "HMAC", token_query)) != NULL);
+    CHECK(!strcmp(OSSL_PROVIDER_get0_name(EVP_MAC_get0_provider(token)),
+                  "pkcs11"));
+    CHECK((software = EVP_MAC_fetch(libctx, "HMAC", "provider=default"))
+          != NULL);
+    CHECK((a = EVP_MAC_CTX_new(token)) != NULL
+          && (b = EVP_MAC_CTX_new(software)) != NULL);
+    CHECK(EVP_MAC_init_SKEY(a, key, params));
+    CHECK(EVP_MAC_init(b, reference, keylen, params));
+    CHECK(EVP_MAC_update(a, message, 13));
+    CHECK((copy = EVP_MAC_CTX_dup(a)) != NULL);
+    CHECK(EVP_MAC_update(a, message + 13, sizeof(message) - 13));
+    CHECK(EVP_MAC_update(copy, message + 13, sizeof(message) - 13));
+    CHECK(EVP_MAC_update(b, message, sizeof(message)));
+    CHECK(EVP_MAC_final(a, actual, &actual_len, sizeof(actual)));
+    CHECK(EVP_MAC_final(copy, duplicated, &duplicated_len, sizeof(duplicated)));
+    CHECK(EVP_MAC_final(b, expected, &expected_len, sizeof(expected)));
+    CHECK(actual_len == expected_len && duplicated_len == expected_len);
+    CHECK(!memcmp(actual, expected, actual_len));
+    CHECK(!memcmp(duplicated, expected, actual_len));
+    CHECK(EVP_MAC_init(a, NULL, 0, NULL));
+    CHECK(EVP_MAC_init(b, NULL, 0, NULL));
+    CHECK(EVP_MAC_final(a, actual, &actual_len, sizeof(actual)));
+    CHECK(EVP_MAC_final(b, expected, &expected_len, sizeof(expected)));
+    CHECK(actual_len == expected_len && !memcmp(actual, expected, actual_len));
+    ok = 1;
+done:
+    EVP_MAC_CTX_free(a);
+    EVP_MAC_CTX_free(b);
+    EVP_MAC_CTX_free(copy);
+    EVP_MAC_free(token);
+    EVP_MAC_free(software);
+    return ok;
+}
+
 static int baseline_control(OSSL_LIB_CTX *libctx)
 {
     EVP_KDF *kdf = NULL;
@@ -243,12 +292,12 @@ done:
 static int reference_bytes(OSSL_LIB_CTX *libctx, const struct test_case *tc,
                            unsigned char *secret, size_t secretlen,
                            unsigned char *seed, unsigned char key[2][32],
-                           unsigned char iv[2][16])
+                           unsigned char iv[2][16], unsigned char mac[2][64])
 {
     EVP_KDF *kdf = NULL;
     EVP_KDF_CTX *ctx = NULL;
     OSSL_PARAM p[7];
-    unsigned char block[192];
+    unsigned char block[224];
     size_t total = 2 * (tc->maclen + tc->keylen + tc->ivlen);
     int n = 0, mode = EVP_KDF_HKDF_MODE_EXPAND_ONLY, ok = 0;
     unsigned char key_label[] = { 0x6b, 0x65, 0x79 },
@@ -288,6 +337,8 @@ static int reference_bytes(OSSL_LIB_CTX *libctx, const struct test_case *tc,
             OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SEED, seed, 77);
         p[n] = OSSL_PARAM_construct_end();
         CHECK(EVP_KDF_derive(ctx, block, total, p));
+        memcpy(mac[0], block, tc->maclen);
+        memcpy(mac[1], block + tc->maclen, tc->maclen);
         memcpy(key[0], block + 2 * tc->maclen, tc->keylen);
         memcpy(key[1], block + 2 * tc->maclen + tc->keylen, tc->keylen);
         memcpy(iv[0], block + 2 * tc->maclen + 2 * tc->keylen, tc->ivlen);
@@ -309,6 +360,7 @@ static int check_case(OSSL_LIB_CTX *libctx, const struct test_case *tc)
              *mac[2] = { NULL, NULL };
     unsigned char secret[48], seed[77], expected[2][32] = { { 0 } },
                                         iv[2][16] = { { 0 } };
+    unsigned char expected_mac[2][64] = { { 0 } };
     const unsigned char *borrowed = NULL;
     size_t borrowed_len = 0, secretlen, keylen = tc->keylen,
            maclen = tc->maclen, ivlen = tc->ivlen;
@@ -334,7 +386,8 @@ static int check_case(OSSL_LIB_CTX *libctx, const struct test_case *tc)
     if (tc->native_input)
         CHECK((input = native_input(libctx, tc->digest, secret, secretlen))
               != NULL);
-    CHECK(reference_bytes(libctx, tc, secret, secretlen, seed, expected, iv));
+    CHECK(reference_bytes(libctx, tc, secret, secretlen, seed, expected, iv,
+                          expected_mac));
     CHECK((kdf = EVP_KDF_fetch(libctx, tc->tls13 ? "TLS13-KDF" : "TLS1-PRF",
                                token_query))
           != NULL);
@@ -447,6 +500,8 @@ static int check_case(OSSL_LIB_CTX *libctx, const struct test_case *tc)
                        token_query))
                   != NULL);
             CHECK(opaque_key(mac[i]));
+            CHECK(mac_matches(libctx, mac[i], tc->digest, expected_mac[i],
+                              tc->maclen));
         }
     }
     if (tc->ivlen) {
@@ -490,7 +545,16 @@ static int check_case(OSSL_LIB_CTX *libctx, const struct test_case *tc)
                          tc->ivlen));
     CHECK(cipher_matches(libctx, keys[1], tc->cipher, expected[1], iv[1],
                          tc->ivlen));
-    if (mac[0]) CHECK(opaque_key(mac[0]) && opaque_key(mac[1]));
+    if (mac[0]) {
+        for (i = 0; i < 2; i++) {
+            CHECK(opaque_key(mac[i]));
+            CHECK(mac_matches(libctx, mac[i], tc->digest, expected_mac[i],
+                              tc->maclen));
+        }
+        printf("PASS MAC consumption %s: both directions, duplicated contexts, "
+               "retained keys\n",
+               tc->digest);
+    }
     printf("PASS %s: reference output, opaque keys, cipher use, repeated "
            "retrieval, replacement, failure cleanup, context lifetime\n",
            tc->name);
@@ -580,7 +644,9 @@ int main(int argc, char **argv)
         { "TLS12 SHA256 AES128 CBC MAC keys", "SHA256", "AES-128-CBC", 0, 0, 0,
           16, 32, 0 },
         { "TLS12 SHA384 AES256 GCM native input", "SHA384", "AES-256-GCM", 0, 0,
-          1, 32, 0, 4 }
+          1, 32, 0, 4 },
+        { "TLS12 SHA384 AES256 CBC MAC keys", "SHA384", "AES-256-CBC", 0, 0, 1,
+          32, 48, 0 }
     };
     if (argc != 3) {
         fprintf(stderr, "usage: %s openssl.cnf baseline|multi\n", argv[0]);

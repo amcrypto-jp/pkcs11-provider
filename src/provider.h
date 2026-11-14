@@ -155,6 +155,8 @@ int p11prov_pop_error_to_mark(P11PROV_CTX *ctx);
 #include "registration.h"
 #include "digests.h"
 
+CK_RV p11prov_register_macs(P11PROV_CTX *ctx, bool mechs[TBID_SIZE]);
+
 /* TLS */
 int tls_group_capabilities(OSSL_CALLBACK *cb, void *arg);
 int tls_sigalg_capabilities(OSSL_CALLBACK *cb, void *arg);

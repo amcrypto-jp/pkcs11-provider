@@ -7,6 +7,7 @@ pkcs11_provider_sources = [
   'encoder.c',
   'exchange.c',
   'kdf.c',
+  'mac.c',
   'kem.c',
   'kmgmt/common.c',
   'kmgmt/ec.c',
