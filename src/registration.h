@@ -56,6 +56,7 @@ enum p11prov_mech_tbid {
 
     /* HKDF */
     TBID_HKDF_DERIVE,
+    TBID_TLS12_KEY_AND_MAC_DERIVE,
 
     /* SHA Hashes */
     TBID_SHA_1,

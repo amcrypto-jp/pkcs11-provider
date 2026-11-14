@@ -225,29 +225,36 @@ static int inner_extract_key_value(P11PROV_CTX *ctx, P11PROV_SESSION *session,
     return CKR_OK;
 }
 
-static int inner_derive_key(P11PROV_CTX *ctx, P11PROV_OBJ *key,
-                            P11PROV_SESSION **session, CK_MECHANISM *mechanism,
-                            CK_KEY_TYPE key_type, size_t keylen,
-                            CK_OBJECT_HANDLE *dkey_handle)
+static int inner_derive_key_ex(P11PROV_CTX *ctx, P11PROV_OBJ *key,
+                               P11PROV_SESSION **session,
+                               CK_MECHANISM *mechanism, CK_KEY_TYPE key_type,
+                               size_t keylen, CK_OBJECT_HANDLE *dkey_handle,
+                               bool opaque)
 {
     CK_OBJECT_CLASS class = CK_UNAVAILABLE_INFORMATION;
     CK_BBOOL val_false = CK_FALSE;
     CK_BBOOL val_true = CK_TRUE;
     CK_ULONG key_size = keylen;
-    CK_ATTRIBUTE key_template[6] = {
+    CK_BBOOL sensitive = opaque ? CK_TRUE : CK_FALSE;
+    CK_BBOOL extractable = opaque ? CK_FALSE : CK_TRUE;
+    CK_BBOOL derive = key_type == CKK_GENERIC_SECRET ? CK_TRUE : CK_FALSE;
+    CK_ATTRIBUTE key_template[9] = {
         { CKA_CLASS, &class, sizeof(class) },
         { CKA_TOKEN, &val_false, sizeof(val_false) },
         { CKA_VALUE_LEN, &key_size, sizeof(key_size) },
         { CKA_KEY_TYPE, &key_type, sizeof(key_type) },
-        { CKA_SENSITIVE, &val_false, sizeof(val_false) },
-        { CKA_EXTRACTABLE, &val_true, sizeof(val_true) },
+        { CKA_SENSITIVE, &sensitive, sizeof(sensitive) },
+        { CKA_EXTRACTABLE, &extractable, sizeof(extractable) },
+        { CKA_ENCRYPT, &val_true, sizeof(val_true) },
+        { CKA_DECRYPT, &val_true, sizeof(val_true) },
+        { CKA_DERIVE, &derive, sizeof(derive) },
     };
     CK_ULONG key_tmpl_len = 0;
     CK_RV ret;
 
     if (mechanism->mechanism == CKM_HKDF_DERIVE) {
         class = CKO_SECRET_KEY;
-        key_tmpl_len = 6;
+        key_tmpl_len = opaque ? 9 : 6;
     } else if (mechanism->mechanism == CKM_HKDF_DATA) {
         class = CKO_DATA;
         key_tmpl_len = 3;
@@ -260,6 +267,15 @@ static int inner_derive_key(P11PROV_CTX *ctx, P11PROV_OBJ *key,
 
     return p11prov_derive_key(key, mechanism, key_template, key_tmpl_len,
                               session, dkey_handle);
+}
+
+static int inner_derive_key(P11PROV_CTX *ctx, P11PROV_OBJ *key,
+                            P11PROV_SESSION **session, CK_MECHANISM *mechanism,
+                            CK_KEY_TYPE key_type, size_t keylen,
+                            CK_OBJECT_HANDLE *dkey_handle)
+{
+    return inner_derive_key_ex(ctx, key, session, mechanism, key_type, keylen,
+                               dkey_handle, false);
 }
 
 static int p11prov_hkdf_format_params(P11PROV_KDF_CTX *hkdfctx,
@@ -490,12 +506,11 @@ static void *p11prov_hkdf_derive_skey(void *ctx, const char *key_type,
     (TLS13_HL_KEY_SIZE + TLS13_HL_LABEL_SIZE + TLS13_HL_LABEL_MAX_LENGTH \
      + TLS13_HL_CONTEXT_SIZE + TLS13_HL_CONTEXT_MAX_LENGTH)
 
-static CK_RV
-p11prov_tls13_expand_label(P11PROV_KDF_CTX *hkdfctx, P11PROV_OBJ *keyobj,
-                           uint8_t *prefix, size_t prefixlen, uint8_t *label,
-                           size_t labellen, uint8_t *data, size_t datalen,
-                           size_t keylen, CK_MECHANISM_TYPE mech_type,
-                           CK_KEY_TYPE key_type, CK_OBJECT_HANDLE *dkey_handle)
+static CK_RV p11prov_tls13_expand_label_ex(
+    P11PROV_KDF_CTX *hkdfctx, P11PROV_OBJ *keyobj, uint8_t *prefix,
+    size_t prefixlen, uint8_t *label, size_t labellen, uint8_t *data,
+    size_t datalen, size_t keylen, CK_MECHANISM_TYPE mech_type,
+    CK_KEY_TYPE key_type, CK_OBJECT_HANDLE *dkey_handle, bool opaque)
 {
     CK_HKDF_PARAMS params = {
         .bExtract = CK_FALSE,
@@ -554,11 +569,24 @@ p11prov_tls13_expand_label(P11PROV_KDF_CTX *hkdfctx, P11PROV_OBJ *keyobj,
         return CKR_HOST_MEMORY;
     }
 
-    ret = inner_derive_key(hkdfctx->provctx, keyobj, &hkdfctx->session,
-                           &mechanism, key_type, keylen, dkey_handle);
+    ret =
+        inner_derive_key_ex(hkdfctx->provctx, keyobj, &hkdfctx->session,
+                            &mechanism, key_type, keylen, dkey_handle, opaque);
 
     OPENSSL_cleanse(params.pInfo, params.ulInfoLen);
     return ret;
+}
+
+static CK_RV
+p11prov_tls13_expand_label(P11PROV_KDF_CTX *hkdfctx, P11PROV_OBJ *keyobj,
+                           uint8_t *prefix, size_t prefixlen, uint8_t *label,
+                           size_t labellen, uint8_t *data, size_t datalen,
+                           size_t keylen, CK_MECHANISM_TYPE mech_type,
+                           CK_KEY_TYPE key_type, CK_OBJECT_HANDLE *dkey_handle)
+{
+    return p11prov_tls13_expand_label_ex(
+        hkdfctx, keyobj, prefix, prefixlen, label, labellen, data, datalen,
+        keylen, mech_type, key_type, dkey_handle, false);
 }
 
 static CK_RV p11prov_tls13_derive_secret(P11PROV_KDF_CTX *hkdfctx,
@@ -1641,17 +1669,32 @@ const OSSL_DISPATCH p11prov_sshkdf_functions[] = {
     { 0, NULL },
 };
 
+#ifdef OSSL_FUNC_KDF_DERIVE_MULTI
+#include "kdf_multi.inc"
+#endif
+
 enum p11prov_kdf_algorithms {
     P11PROV_KDF_HKDF = 0,
     P11PROV_KDF_TLS13_KDF,
     P11PROV_KDF_SSHKDF,
+#ifdef OSSL_FUNC_KDF_DERIVE_MULTI
+    P11PROV_KDF_TLS1_PRF,
+#endif
     P11PROV_KDF_NUM_ALGS
 };
 
 const OSSL_ALGORITHM kdf_algorithms[P11PROV_KDF_NUM_ALGS] = {
     [P11PROV_KDF_HKDF] = DEFAULT_ALGORITHM(HKDF, p11prov_hkdf_functions),
+#ifdef OSSL_FUNC_KDF_DERIVE_MULTI
+    [P11PROV_KDF_TLS13_KDF] =
+        DEFAULT_ALGORITHM(TLS13_KDF, p11prov_multi_tls13_functions),
+    [P11PROV_KDF_TLS1_PRF] = { "TLS1-PRF", P11PROV_DEFAULT_PROPERTIES,
+                               p11prov_multi_tls12_functions,
+                               "PKCS11 TLS 1.2 key material derivation" },
+#else
     [P11PROV_KDF_TLS13_KDF] =
         DEFAULT_ALGORITHM(TLS13_KDF, p11prov_tls13_kdf_functions),
+#endif
     [P11PROV_KDF_SSHKDF] = DEFAULT_ALGORITHM(SSHKDF, p11prov_sshkdf_functions),
 };
 
@@ -1671,6 +1714,13 @@ CK_RV p11prov_register_kdfs(P11PROV_CTX *ctx, bool mechs[TBID_SIZE],
     if (fips_property) {
         property = P11PROV_FIPS_PROPERTIES;
     }
+
+#ifdef OSSL_FUNC_KDF_DERIVE_MULTI
+    if (mechs[TBID_TLS12_KEY_AND_MAC_DERIVE]) {
+        p11prov_assign_alg(&algs[i++], kdf_algorithms, P11PROV_KDF_TLS1_PRF,
+                           property);
+    }
+#endif
 
     if (mechs[TBID_HKDF_DERIVE]) {
         p11prov_assign_alg(&algs[i++], kdf_algorithms, P11PROV_KDF_HKDF,

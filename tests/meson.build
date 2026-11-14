@@ -116,6 +116,7 @@ test_programs = {
   'ccerts': ['ccerts.c', 'util.c'],
   'tecx': ['tecx.c', 'util.c'],
   'tskey-kdf': ['tskey_kdf.c', 'util.c'],
+  'tkdf-multi': ['tkdf_multi.c'],
   'taead': ['taead.c', 'util.c'],
   'tsshkdf': ['tsshkdf.c', 'util.c'],
   'thkdfextract': ['thkdfextract.c', 'util.c'],
